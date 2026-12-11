@@ -1,10 +1,16 @@
-import { Injectable, MessageEvent } from '@nestjs/common';
+import { Inject, Injectable, MessageEvent } from '@nestjs/common';
+import { WINSTON_MODULE_PROVIDER } from 'nest-winston';
+import type { Logger } from 'winston';
 import { randomUUID } from 'node:crypto';
 import { Observable } from 'rxjs';
 import { EvaluatePublicPageInput, EvaluationPublicService } from './evaluation-public.service';
 import { EvaluationQueueService } from './evaluation-queue.service';
 import { toFailedPayload } from './evaluation-failure.mapper';
-import { EvaluationRequestContext, EvaluationTrace } from './evaluation-telemetry';
+import {
+  EvaluationOutcome,
+  EvaluationRequestContext,
+  EvaluationTrace,
+} from './evaluation-telemetry';
 
 const HEARTBEAT_MS = 15_000;
 
@@ -18,6 +24,7 @@ export class EvaluationStreamService {
   constructor(
     private readonly queue: EvaluationQueueService,
     private readonly evaluationPublicService: EvaluationPublicService,
+    @Inject(WINSTON_MODULE_PROVIDER) private readonly audit: Logger,
   ) {}
 
   streamEvaluation(
@@ -30,6 +37,12 @@ export class EvaluationStreamService {
       const telemetry = new EvaluationTrace(input, request);
       const abortController = new AbortController();
       let finished = false;
+
+      // One summary line per evaluation.
+      const finish = (outcome: EvaluationOutcome, error?: unknown): void => {
+        const summary = telemetry.end(outcome, error);
+        if (summary) this.audit.info('evaluation.finished', summary);
+      };
 
       // On client disconnect, cancel the request and end the stream.
       const onClientGone = (): void => {
@@ -82,18 +95,19 @@ export class EvaluationStreamService {
                   : { status: 'evaluating', type: input.type },
             });
           },
-          task: (signal) => this.evaluationPublicService.evaluateAuditReport(input, signal),
+          task: (signal) =>
+            telemetry.inRun(() => this.evaluationPublicService.evaluateAuditReport(input, signal)),
         })
         .then((report) => {
-          telemetry.end('completed');
+          finish('completed');
           subscriber.next({ type: 'completed', data: report });
         })
         .catch((error) => {
           // The client has disconnected, so there is no one to notify.
           if (abortController.signal.aborted) {
-            telemetry.end('aborted');
+            finish('aborted');
           } else {
-            telemetry.end('failed', error);
+            finish('failed', error);
             subscriber.next({ type: 'failed', data: toFailedPayload(error) });
           }
         })
@@ -109,7 +123,7 @@ export class EvaluationStreamService {
         clientSignal?.removeEventListener('abort', onClientGone);
         if (!finished) {
           abortController.abort();
-          telemetry.end('aborted');
+          finish('aborted');
         }
         unsubscribeQueue();
         clearInterval(heartbeat);

@@ -1,6 +1,7 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { WINSTON_MODULE_PROVIDER } from 'nest-winston';
 import { AmpController } from '../../src/amp/amp.controller';
 import { AmpService } from '../../src/amp/amp.service';
 import { EvaluationQueueService } from '../../src/amp/evaluation/evaluation-queue.service';
@@ -37,6 +38,7 @@ export async function createTestApp(maxConcurrency: number): Promise<TestApp> {
       EvaluationQueueService,
       EvaluationStreamService,
       EvaluationPublicService,
+      { provide: WINSTON_MODULE_PROVIDER, useValue: { info: () => undefined } },
     ],
   })
     .overrideProvider(EvaluationPublicService)

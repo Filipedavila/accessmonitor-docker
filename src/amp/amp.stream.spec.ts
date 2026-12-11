@@ -2,6 +2,7 @@ import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
+import { WINSTON_MODULE_PROVIDER } from 'nest-winston';
 import { ResponseTransformInterceptor } from '../core/interceptors/response.interceptor';
 import { AmpController } from './amp.controller';
 import { AmpService } from './amp.service';
@@ -27,6 +28,7 @@ describe('SSE evaluation endpoints', () => {
         AmpService,
         EvaluationQueueService,
         EvaluationStreamService,
+        { provide: WINSTON_MODULE_PROVIDER, useValue: { info: jest.fn() } },
         EvaluationPublicService,
         {
           provide: EvaluationParserService,

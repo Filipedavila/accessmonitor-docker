@@ -4,6 +4,7 @@ import { EvaluationQueueService } from './evaluation-queue.service';
 import { EvaluationStreamService } from './evaluation-stream.service';
 import { EvaluationPublicService } from './evaluation-public.service';
 import { EvaluationTimeoutError } from './evaluation.errors';
+import type { Logger } from 'winston';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const deferred = <T = unknown>() => {
@@ -22,9 +23,11 @@ describe('EvaluationStreamService', () => {
   beforeEach(() => {
     queue = new EvaluationQueueService({ get: () => 1 } as unknown as ConfigService);
     evaluate = jest.fn();
-    service = new EvaluationStreamService(queue, {
-      evaluateAuditReport: evaluate,
-    } as unknown as EvaluationPublicService);
+    service = new EvaluationStreamService(
+      queue,
+      { evaluateAuditReport: evaluate } as unknown as EvaluationPublicService,
+      { info: jest.fn() } as unknown as Logger,
+    );
   });
 
   const collect = (input: { payload: string; type: 'url' | 'html' }, signal?: AbortSignal) => {

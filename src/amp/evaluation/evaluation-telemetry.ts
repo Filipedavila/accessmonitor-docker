@@ -1,31 +1,52 @@
-import { context, metrics, trace, Span, SpanStatusCode } from '@opentelemetry/api';
+import {
+  Histogram,
+  Counter,
+  Span,
+  SpanStatusCode,
+  context,
+  metrics,
+  trace,
+} from '@opentelemetry/api';
 import type { EvaluatePublicPageInput } from './evaluation-public.service';
 
 /**
- * Tracks evaluation activity with the global OpenTelemetry API.
- * Without an SDK, these calls do nothing.
- *
- * - Traces include the full URL and client IP.
- * - Metrics use only the host, type, and outcome.
+ * Evaluation telemetry through the global OpenTelemetry API (no-op without an SDK).
+ * Metrics only use type and outcome: a label per website is unbounded.
  */
-const tracer = trace.getTracer('accessmonitor.evaluation');
-const meter = metrics.getMeter('accessmonitor.evaluation');
+const INSTRUMENTATION_NAME = 'accessmonitor.evaluation';
+const tracer = trace.getTracer(INSTRUMENTATION_NAME);
 
-const evaluationsCounter = meter.createCounter('amp.evaluations', {
-  description: 'Requested evaluations, by host, type, and outcome',
-});
-const totalDuration = meter.createHistogram('amp.evaluation.total.duration', {
-  description: 'Time from request to result (queue + evaluation)',
-  unit: 'ms',
-});
-const queueWait = meter.createHistogram('amp.evaluation.queue.wait', {
-  description: 'Time waiting in the queue until a slot is available',
-  unit: 'ms',
-});
-const runDuration = meter.createHistogram('amp.evaluation.run.duration', {
-  description: 'Time spent evaluating (once a slot is acquired)',
-  unit: 'ms',
-});
+interface Instruments {
+  evaluations: Counter;
+  totalDuration: Histogram;
+  queueWait: Histogram;
+  runDuration: Histogram;
+}
+
+// Lazy, so it binds to the meter provider once the SDK has started.
+let instruments: Instruments | undefined;
+function getInstruments(): Instruments {
+  if (instruments) return instruments;
+  const meter = metrics.getMeter(INSTRUMENTATION_NAME);
+  instruments = {
+    evaluations: meter.createCounter('amp.evaluations', {
+      description: 'Requested evaluations, by type and outcome',
+    }),
+    totalDuration: meter.createHistogram('amp.evaluation.total.duration', {
+      description: 'Time from request to result (queue + evaluation)',
+      unit: 'ms',
+    }),
+    queueWait: meter.createHistogram('amp.evaluation.queue.wait', {
+      description: 'Time waiting in the queue until a slot is available',
+      unit: 'ms',
+    }),
+    runDuration: meter.createHistogram('amp.evaluation.run.duration', {
+      description: 'Time spent evaluating (once a slot is acquired)',
+      unit: 'ms',
+    }),
+  };
+  return instruments;
+}
 
 export type EvaluationOutcome = 'completed' | 'failed' | 'aborted';
 
@@ -33,69 +54,99 @@ export interface EvaluationRequestContext {
   clientIp?: string;
 }
 
-function hostOf(url: string): string {
+/** One log line per finished evaluation. */
+export interface EvaluationSummary {
+  'amp.eval.type': string;
+  'amp.eval.outcome': EvaluationOutcome;
+  'amp.total.duration_ms': number;
+  'amp.queue.wait_ms': number;
+  'url.host'?: string;
+  'url.path'?: string;
+  'client.address'?: string;
+}
+
+const INVALID_HOST = 'invalid';
+
+/** Host and path only: the query string may hold secrets. */
+function describeUrl(url: string): { 'url.host': string; 'url.path': string } {
   try {
-    return new URL(url).hostname;
+    const { hostname, pathname } = new URL(url);
+    return { 'url.host': hostname, 'url.path': pathname };
   } catch {
-    return 'invalid';
+    return { 'url.host': INVALID_HOST, 'url.path': '' };
   }
 }
 
-/** Tracks one request from start, through the queue and evaluation, to the end. */
+/** Follows one request through the queue and the evaluation. */
 export class EvaluationTrace {
   private readonly span: Span;
-  private readonly baseAttrs: { 'amp.eval.type': string; 'url.host'?: string };
+  private readonly queueSpan: Span;
+  private readonly metricAttrs: { 'amp.eval.type': string };
+  private readonly identity: Pick<EvaluationSummary, 'url.host' | 'url.path' | 'client.address'>;
   private readonly startedAt = performance.now();
+  private queueWaitMs = 0;
   private runStartedAt?: number;
   private runSpan?: Span;
   private done = false;
 
   constructor(input: EvaluatePublicPageInput, request: EvaluationRequestContext = {}) {
-    this.baseAttrs = { 'amp.eval.type': input.type };
+    this.metricAttrs = { 'amp.eval.type': input.type };
+    this.identity = {
+      ...(input.type === 'url' ? describeUrl(input.payload) : {}),
+      ...(request.clientIp ? { 'client.address': request.clientIp } : {}),
+    };
     this.span = tracer.startSpan('amp.evaluation', {
-      attributes: {
-        'amp.eval.type': input.type,
-        ...(request.clientIp ? { 'client.address': request.clientIp } : {}),
-      },
+      attributes: { ...this.metricAttrs, ...this.identity },
     });
-    if (input.type === 'url') {
-      this.baseAttrs['url.host'] = hostOf(input.payload);
-      this.span.setAttributes({ 'url.full': input.payload, 'url.host': this.baseAttrs['url.host'] });
-    }
-  }
-
-  /** Records the queue wait and starts the evaluation span. */
-  started(): void {
-    this.runStartedAt = performance.now();
-    const waited = this.runStartedAt - this.startedAt;
-    queueWait.record(waited, this.baseAttrs);
-    this.span.setAttribute('amp.queue.wait_ms', Math.round(waited));
-    this.runSpan = tracer.startSpan(
-      'amp.evaluation.run',
+    this.queueSpan = tracer.startSpan(
+      'amp.queue.wait',
       {},
-      // Set the parent explicitly because the queue callback may lose async context.
       trace.setSpan(context.active(), this.span),
     );
   }
 
-  /** Ends the request. Safe to call more than once. */
-  end(outcome: EvaluationOutcome, error?: unknown): void {
-    if (this.done) return;
+  /** Ends the queue wait and starts the run span. */
+  started(): void {
+    this.runStartedAt = performance.now();
+    this.queueWaitMs = this.runStartedAt - this.startedAt;
+    getInstruments().queueWait.record(this.queueWaitMs, this.metricAttrs);
+    this.span.setAttribute('amp.queue.wait_ms', Math.round(this.queueWaitMs));
+    this.queueSpan.end();
+    this.runSpan = tracer.startSpan(
+      'amp.evaluation.run',
+      {},
+      // Explicit parent: the queue callback loses the async context.
+      trace.setSpan(context.active(), this.span),
+    );
+  }
+
+  /** Runs `work` under the run span; the queue calls the task outside the request context. */
+  inRun<T>(work: () => T): T {
+    return context.with(trace.setSpan(context.active(), this.runSpan ?? this.span), work);
+  }
+
+  /** Ends the request. Returns the summary, or nothing if already ended. */
+  end(outcome: EvaluationOutcome, error?: unknown): EvaluationSummary | undefined {
+    if (this.done) return undefined;
     this.done = true;
     const now = performance.now();
     const total = now - this.startedAt;
+    const { evaluations, totalDuration, runDuration } = getInstruments();
 
-    const attrs = { ...this.baseAttrs, 'amp.eval.outcome': outcome };
+    const attrs = { ...this.metricAttrs, 'amp.eval.outcome': outcome };
     if (this.runSpan && this.runStartedAt !== undefined) {
       const run = now - this.runStartedAt;
       runDuration.record(run, attrs);
       this.span.setAttribute('amp.run.duration_ms', Math.round(run));
       if (outcome === 'failed') this.runSpan.setStatus({ code: SpanStatusCode.ERROR });
       this.runSpan.end();
+    } else {
+      // Never left the queue.
+      this.queueSpan.end();
     }
 
     totalDuration.record(total, attrs);
-    evaluationsCounter.add(1, attrs);
+    evaluations.add(1, attrs);
 
     this.span.setAttributes({
       'amp.total.duration_ms': Math.round(total),
@@ -109,5 +160,13 @@ export class EvaluationTrace {
       if (error instanceof Error) this.span.recordException(error);
     }
     this.span.end();
+
+    return {
+      ...this.metricAttrs,
+      ...this.identity,
+      'amp.eval.outcome': outcome,
+      'amp.total.duration_ms': Math.round(total),
+      'amp.queue.wait_ms': Math.round(this.queueWaitMs),
+    };
   }
 }
