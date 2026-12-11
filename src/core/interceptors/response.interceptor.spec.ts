@@ -2,15 +2,21 @@ import { ExecutionContext, CallHandler, StreamableFile } from '@nestjs/common';
 import { ResponseTransformInterceptor } from './response.interceptor';
 import { of } from 'rxjs';
 
+interface TransformedResult {
+  timestamp?: string;
+  data?: unknown;
+  pagination?: unknown;
+}
+
 describe('ResponseTransformInterceptor', () => {
-  let interceptor: ResponseTransformInterceptor<any>;
+  let interceptor: ResponseTransformInterceptor<unknown>;
   let mockExecutionContext: Partial<ExecutionContext>;
   let mockCallHandler: Partial<CallHandler>;
-  let mockResponse: any;
+  let mockResponse: { headersSent: boolean };
 
   beforeEach(() => {
     interceptor = new ResponseTransformInterceptor();
-    
+
     mockResponse = {
       headersSent: false,
     };
@@ -33,9 +39,10 @@ describe('ResponseTransformInterceptor', () => {
       handle: () => of(mockFile),
     };
 
-    interceptor.intercept(mockExecutionContext as ExecutionContext, mockCallHandler as CallHandler)
+    interceptor
+      .intercept(mockExecutionContext as ExecutionContext, mockCallHandler as CallHandler)
       .subscribe({
-        next: (result) => {
+        next: (result: TransformedResult) => {
           expect(result).toBeInstanceOf(StreamableFile);
           expect(result).toBe(mockFile);
           done();
@@ -50,9 +57,10 @@ describe('ResponseTransformInterceptor', () => {
       handle: () => of(rawData),
     };
 
-    interceptor.intercept(mockExecutionContext as ExecutionContext, mockCallHandler as CallHandler)
+    interceptor
+      .intercept(mockExecutionContext as ExecutionContext, mockCallHandler as CallHandler)
       .subscribe({
-        next: (result) => {
+        next: (result: TransformedResult) => {
           expect(result).toEqual(rawData);
           expect(result.timestamp).toBeUndefined();
           done();
@@ -66,12 +74,13 @@ describe('ResponseTransformInterceptor', () => {
       handle: () => of(primitiveResult),
     };
 
-    interceptor.intercept(mockExecutionContext as ExecutionContext, mockCallHandler as CallHandler)
+    interceptor
+      .intercept(mockExecutionContext as ExecutionContext, mockCallHandler as CallHandler)
       .subscribe({
-        next: (result) => {
+        next: (result: TransformedResult) => {
           expect(result).toHaveProperty('timestamp');
           expect(result.data).toBe(primitiveResult);
-          expect(isNaN(Date.parse(result.timestamp))).toBe(false);
+          expect(isNaN(Date.parse(result.timestamp ?? ''))).toBe(false);
           done();
         },
       });
@@ -83,9 +92,10 @@ describe('ResponseTransformInterceptor', () => {
       handle: () => of(plainObject),
     };
 
-    interceptor.intercept(mockExecutionContext as ExecutionContext, mockCallHandler as CallHandler)
+    interceptor
+      .intercept(mockExecutionContext as ExecutionContext, mockCallHandler as CallHandler)
       .subscribe({
-        next: (result) => {
+        next: (result: TransformedResult) => {
           expect(result).toHaveProperty('timestamp');
           expect(result.data).toEqual(plainObject);
           expect(result.pagination).toBeUndefined();
@@ -103,9 +113,10 @@ describe('ResponseTransformInterceptor', () => {
       handle: () => of(paginatedInput),
     };
 
-    interceptor.intercept(mockExecutionContext as ExecutionContext, mockCallHandler as CallHandler)
+    interceptor
+      .intercept(mockExecutionContext as ExecutionContext, mockCallHandler as CallHandler)
       .subscribe({
-        next: (result) => {
+        next: (result: TransformedResult) => {
           expect(result).toHaveProperty('timestamp');
           expect(result.data).toEqual(paginatedInput.data);
           expect(result.pagination).toEqual({
@@ -123,9 +134,10 @@ describe('ResponseTransformInterceptor', () => {
     (mockExecutionContext.getHandler as jest.Mock).mockReturnValue(sseHandler);
     mockCallHandler = { handle: () => of(event) };
 
-    interceptor.intercept(mockExecutionContext as ExecutionContext, mockCallHandler as CallHandler)
+    interceptor
+      .intercept(mockExecutionContext as ExecutionContext, mockCallHandler as CallHandler)
       .subscribe({
-        next: (result) => {
+        next: (result: TransformedResult) => {
           expect(result).toBe(event);
           done();
         },
