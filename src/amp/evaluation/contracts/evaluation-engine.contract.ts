@@ -8,7 +8,7 @@ export interface EvaluateOptions {
 }
 
 export interface EvaluationEngine {
-  evaluate(payload: string, type: EvaluationType, options?: EvaluateOptions): Promise<any>;
+  evaluate(payload: string, type: EvaluationType, options?: EvaluateOptions): Promise<unknown>;
 }
 
 export const EVALUATION_ENGINE = Symbol('EVALUATION_ENGINE');
