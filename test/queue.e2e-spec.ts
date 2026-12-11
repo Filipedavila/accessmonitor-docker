@@ -5,6 +5,12 @@ import { htmlBody, SseClient, waitUntil } from './helpers/sse';
 
 jest.setTimeout(60_000);
 
+interface QueuedData {
+  queuePosition: number;
+}
+
+const queuedData = (event: { data: unknown }): QueuedData => event.data as QueuedData;
+
 const MAX = 3;
 const TOTAL = 8;
 
@@ -61,13 +67,16 @@ describe('Queue + SSE e2e (concorrência)', () => {
       });
     }
     const firstPositions = queued
-      .map((c) => c.of('queued')[0].data.queuePosition)
+      .map((c) => queuedData(c.of('queued')[0]).queuePosition)
       .sort((a, b) => a - b);
     expect(firstPositions).toEqual([1, 2, 3, 4, 5]);
 
     // Ordem de chegada à fila = ordem de execução.
     const expectedQueueOrder = [...queued]
-      .sort((a, b) => a.of('queued')[0].data.queuePosition - b.of('queued')[0].data.queuePosition)
+      .sort(
+        (a, b) =>
+          queuedData(a.of('queued')[0]).queuePosition - queuedData(b.of('queued')[0]).queuePosition,
+      )
       .map((c) => `req-${all.indexOf(c)}`);
     const startedFirst = [...ctx.fake.startOrder];
 
@@ -102,7 +111,7 @@ describe('Queue + SSE e2e (concorrência)', () => {
       expect(names.indexOf('processing')).toBeLessThan(names.indexOf('completed'));
       expect(names.every((n) => ['queued', 'processing', 'completed'].includes(n))).toBe(true);
       // Posições na fila só diminuem.
-      const positions = c.of('queued').map((e) => e.data.queuePosition as number);
+      const positions = c.of('queued').map((e) => queuedData(e).queuePosition);
       expect([...positions].sort((a, b) => b - a)).toEqual(positions);
       expect(c.of('completed')[0].data).toHaveProperty('scoring.conform', '1@2@3');
     }
