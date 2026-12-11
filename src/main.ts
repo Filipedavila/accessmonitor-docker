@@ -10,6 +10,33 @@ import { WINSTON_MODULE_NEST_PROVIDER } from 'nest-winston';
 import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 
+// Swagger lists every route and lets anyone try them, so it is never served in production.
+function enableSwagger(app: NestExpressApplication): void {
+  app.use(
+    '/api',
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: [`'self'`],
+          styleSrc: [`'self'`, `'unsafe-inline'`],
+          imgSrc: [`'self'`, 'data:', 'validator.swagger.io'],
+          scriptSrc: [`'self'`, `'unsafe-inline'`],
+        },
+      },
+    }),
+  );
+
+  const config = new DocumentBuilder()
+    .setTitle('Access Monitor Server')
+    .setDescription('The Access Monitor Server API description')
+    .setVersion('2.0')
+    .addTag('website')
+    .build();
+
+  const document = SwaggerModule.createDocument(app, config);
+  SwaggerModule.setup('api', app, document);
+}
+
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bufferLogs: true,
@@ -51,33 +78,14 @@ async function bootstrap() {
       : compression.filter(req, res);
   app.use(compression({ filter: compressible }));
   app.use(helmet());
-  app.use(
-    '/api',
-    helmet({
-      contentSecurityPolicy: {
-        directives: {
-          defaultSrc: [`'self'`],
-          styleSrc: [`'self'`, `'unsafe-inline'`],
-          imgSrc: [`'self'`, 'data:', 'validator.swagger.io'],
-          scriptSrc: [`'self'`, `'unsafe-inline'`],
-        },
-      },
-    }),
-  );
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ limit: '2mb', extended: true }));
 
   app.useLogger(app.get(WINSTON_MODULE_NEST_PROVIDER));
 
-  const config = new DocumentBuilder()
-    .setTitle('Access Monitor Server')
-    .setDescription('The Access Monitor Server API description')
-    .setVersion('2.0')
-    .addTag('website')
-    .build();
-
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('api', app, document);
+  if (configService.get<string>('NODE_ENV') !== 'production') {
+    enableSwagger(app);
+  }
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
