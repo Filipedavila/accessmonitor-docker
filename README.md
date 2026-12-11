@@ -58,13 +58,13 @@ O comando `git clone` cria automaticamente uma nova pasta com o nome do reposit�
 
 ### 2. Criar e configurar o `.env`
 
-De seguida entramos na pasta do projeto `accessmonitor-docker`, onde vamos criar o ficheiro de ambiente `.env` com as propriedades descritas no `.env.example` e configurar as variáveis de acordo com os requisitos da máquina hospedeira.
+De seguida entramos na pasta do projeto `accessmonitor-docker`, onde vamos criar o ficheiro de ambiente `.env` com as propriedades descritas no `.env-example` e configurar as variáveis de acordo com os requisitos da máquina hospedeira.
 
 ```bash
 # entrar na pasta do projeto
 cd accessmonitor-docker
-# criar o ficheiro ´.env´ a partir do ´.env.example´
-cp .env.example .env
+# criar o ficheiro ´.env´ a partir do ´.env-example´
+cp .env-example .env
 # editar e configurar as variáveis do ´.env´ com o editor ´vim´ ou outro qualquer
 vim .env﻿
 ```
