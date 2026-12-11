@@ -4,14 +4,11 @@ import { AmpModule } from './amp/amp.module';
 import { APP_GUARD } from '@nestjs/core/constants';
 import { ConfigAppModule } from './core/config-app/config-app.module';
 import winston from 'winston';
-import {
-  WinstonModule,
-  utilities as nestWinstonModuleUtilities,
-} from 'nest-winston';
-import DailyRotateFile from 'winston-daily-rotate-file';
-import {  ThrottlerModule } from '@nestjs/throttler';
+import { WinstonModule, utilities as nestWinstonModuleUtilities } from 'nest-winston';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { ConfigService } from '@nestjs/config';
 import { CustomThrottlerGuard } from './core/guard/custom-throttler.guard';
+import { TelemetryShutdown } from './core/telemetry/telemetry-shutdown.service';
 
 @Module({
   imports: [
@@ -25,7 +22,7 @@ import { CustomThrottlerGuard } from './core/guard/custom-throttler.guard';
         const isEnabled = configService.get<boolean>('RATE_LIMIT_ENABLED');
         const ttl = configService.get<number>('RATE_LIMIT_TTL');
         const limit = configService.get<number>('RATE_LIMIT_LIMIT');
-        
+
         return {
           throttlers: [
             {
@@ -39,14 +36,6 @@ import { CustomThrottlerGuard } from './core/guard/custom-throttler.guard';
     }),
     WinstonModule.forRoot({
       transports: [
-        new DailyRotateFile({
-          filename: 'error-log/accessmonitor-server-%DATE%.log',
-          datePattern: 'YYYY-MM-DD',
-          zippedArchive: true,
-          maxSize: '1m',
-          maxFiles: '14d',
-          level: 'error',
-        }),
         new winston.transports.Console({
           format: winston.format.combine(
             winston.format.timestamp(),
@@ -62,6 +51,7 @@ import { CustomThrottlerGuard } from './core/guard/custom-throttler.guard';
   ],
   controllers: [],
   providers: [
+    TelemetryShutdown,
     {
       provide: APP_GUARD,
       useClass: CustomThrottlerGuard,

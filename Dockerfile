@@ -45,7 +45,7 @@ RUN apk add --no-cache \
     harfbuzz \
     ca-certificates \
     ttf-freefont
-RUN mkdir -p error-log && chown -R node:node /app
+RUN chown -R node:node /app
 
 COPY --from=builder --chown=node:node /app/package*.json ./
 COPY --from=builder --chown=node:node /app/dist ./dist
