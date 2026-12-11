@@ -6,6 +6,7 @@ import { Readable, pipeline } from 'stream';
 import { createGzip } from 'zlib';
 import type { ReadableStream as NodeWebReadableStream } from 'stream/web';
 import { AuditReport } from './types';
+import { withSpan } from '../../core/telemetry/with-span';
 
 export type EvaluationType = 'url' | 'html';
 
@@ -61,7 +62,10 @@ export class EvaluationPublicService {
       if (!raw) {
         throw new Error('Evaluation Engine returned no result');
       }
-      return this.evaluationParser.parseEvaluation(raw).evaluationReport;
+      const { evaluationReport } = await withSpan('amp.parse', () =>
+        this.evaluationParser.parseEvaluation(raw),
+      );
+      return evaluationReport;
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       if (!signal?.aborted) {
