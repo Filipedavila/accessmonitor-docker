@@ -1,0 +1,7 @@
+rules:
+  - id: no-eval-usage
+    patterns:
+      - pattern: eval(...)
+    message: "Evita o uso de eval() devido ao risco de injeção de código."
+    languages: [javascript, typescript]
+    severity: ERROR
