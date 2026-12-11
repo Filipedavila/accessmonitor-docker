@@ -6,9 +6,14 @@ import { WCAGTechniques } from '@qualweb/wcag-techniques';
 import { BestPractices } from '@qualweb/best-practices';
 import { Counter } from '@qualweb/counter';
 import { z } from 'zod';
-import { EvaluateOptions, EvaluationEngine, EvaluationType } from '../contracts/evaluation-engine.contract';
+import {
+  EvaluateOptions,
+  EvaluationEngine,
+  EvaluationType,
+} from '../contracts/evaluation-engine.contract';
 import { createLogger } from 'winston';
 import { EvaluationAbortedError, EvaluationTimeoutError } from '../evaluation.errors';
+import { withSpan } from '../../../core/telemetry/with-span';
 
 const QUALWEB_START_TIMEOUT = 30_000;
 export const EVALUATION_TIMEOUT_MS = 35_000;
@@ -48,6 +53,9 @@ const UrlSchema = z
     { message: 'URL resolves to a restricted or invalid address (SSRF protection).' },
   );
 
+type QualwebReports = Awaited<ReturnType<QualWeb['evaluate']>>;
+type QualwebReport = QualwebReports[string];
+
 const normalizeUrl = (s: string) => s.replace(/\/$/, '');
 
 @Injectable()
@@ -58,15 +66,14 @@ export class QualWebPuppeteerEngine implements EvaluationEngine {
   constructor(private readonly configService: ConfigService) {
     // QUALWEB_CHROME_URL (ws://host:port): remote browser such as browserless.
     // If empty, QualWeb launches a local Chromium.
-    const chromeUrl = this.configService.get<string>('QUALWEB_CHROME_URL');
+    const browserEndpoint = this.configService.get<string>('QUALWEB_CHROME_URL');
     this.driver = new PuppeteerFingerprintDriver({
-      useCluster: false,
       launchOptions: { headless: true, args: ['--disable-blink-features=AutomationControlled'] },
-      ...(chromeUrl ? { chromeUrl } : {}),
+      ...(browserEndpoint ? { browserEndpoint } : {}),
     });
   }
 
-  private createModules(): any[] {
+  private createModules(): QualwebOptions['modules'] {
     return [
       new ACTRules({ exclude: [] }),
       new WCAGTechniques(),
@@ -102,7 +109,7 @@ export class QualWebPuppeteerEngine implements EvaluationEngine {
     return parseResult.data;
   }
 
-  private validateReports(reports: any | null | undefined, label: string): void {
+  private validateReports(reports: QualwebReports | null | undefined, label: string): void {
     if (!reports || typeof reports !== 'object') {
       throw new Error('Invalid report: QualWeb returned null or invalid data.');
     }
@@ -112,7 +119,7 @@ export class QualWebPuppeteerEngine implements EvaluationEngine {
     }
   }
 
-  private pickReport(reports: Record<string, any>, target: string, type: EvaluationType): any {
+  private pickReport(reports: QualwebReports, target: string, type: EvaluationType): QualwebReport {
     const keys = Object.keys(reports);
 
     if (type === 'url') {
@@ -128,7 +135,7 @@ export class QualWebPuppeteerEngine implements EvaluationEngine {
     payload: string,
     type: EvaluationType,
     options: EvaluateOptions = {},
-  ): Promise<any> {
+  ): Promise<QualwebReport> {
     const { signal, timeoutMs = EVALUATION_TIMEOUT_MS } = options;
     const target = this.resolveTarget(payload, type);
     // Evita escrever o HTML inteiro em logs/erros
@@ -166,18 +173,25 @@ export class QualWebPuppeteerEngine implements EvaluationEngine {
     interruption.catch(() => undefined); // evita unhandledRejection se a avaliação terminar antes
 
     const run = async () => {
-      await qualweb.start(
-        {
-          maxConcurrency: 1,
-          timeout: QUALWEB_START_TIMEOUT,
-        },
-        {
-          headless: true,
-          args: BROWSER_ARGS,
-        },
+      await withSpan('qualweb.start', () =>
+        qualweb.start(
+          {
+            // Single session: the default pool ignores the remote browser endpoint.
+            mode: 'single',
+            timeout: QUALWEB_START_TIMEOUT,
+          },
+          {
+            headless: true,
+            args: BROWSER_ARGS,
+          },
+        ),
       );
 
-      const reports = await qualweb.evaluate(this.createEvaluationOptions(target, type));
+      const reports = await withSpan(
+        'qualweb.evaluate',
+        () => qualweb.evaluate(this.createEvaluationOptions(target, type)),
+        { 'amp.eval.type': type },
+      );
       this.validateReports(reports, label);
 
       const evaluationReport = this.pickReport(reports, target, type);
@@ -202,7 +216,7 @@ export class QualWebPuppeteerEngine implements EvaluationEngine {
     } finally {
       if (timer) clearTimeout(timer);
       if (onAbort) signal?.removeEventListener('abort', onAbort);
-      await stopBrowser();
+      await withSpan('qualweb.stop', () => stopBrowser());
     }
   }
 }
